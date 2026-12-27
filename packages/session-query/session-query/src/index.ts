@@ -8,6 +8,7 @@ import { currentSessionMessageProjections } from '@deepseek-ai/dsh-session-forma
 import { Context, Service } from '@deepseek-ai/cordis'
 import {
   type Session,
+  SessionLogOffset,
   SessionSeq,
   snapshotSessionEvent,
   type SessionId,
@@ -388,6 +389,33 @@ export abstract class SessionQueryEngine extends Service {
     after: number,
     signal?: AbortSignal,
   ): Promise<SessionEventWindow> {
+    const live = this.ctx.sessions.get(sessionId)
+    if (live !== undefined) {
+      signal?.throwIfAborted()
+      const startSeq = SessionSeq(Math.max(0, seq - before))
+      const endSeq = SessionSeq(Math.min(live.seq - 1, seq + after))
+      const window = await live.readEvents(SessionLogOffset(startSeq), SessionLogOffset(endSeq + 1))
+      signal?.throwIfAborted()
+      const target = window[seq - startSeq]
+      if (target === undefined || target.seq !== seq) {
+        throw new SessionQueryError(
+          `session "${sessionId}" has no event at seq ${seq}`,
+          'SESSION_QUERY_EVENT_NOT_FOUND',
+        )
+      }
+      const targetSnapshot = snapshotSessionEvent(target)
+      const events = window.map(event => event === target
+        ? targetSnapshot
+        : snapshotSessionEvent(event))
+      return {
+        session: structuredClone(live.header),
+        inheritedEventCount: live.inheritedEventCount,
+        target: targetSnapshot,
+        events,
+        startSeq,
+        endSeq,
+      }
+    }
     const loaded = await this._corpus.load(sessionId, signal)
     signal?.throwIfAborted()
     const target = loaded.events[seq]
